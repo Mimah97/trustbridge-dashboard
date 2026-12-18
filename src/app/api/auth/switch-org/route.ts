@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions, verifyTenantAccess } from "@/lib/auth";
 import { assertSameOrigin } from "@/lib/csrf";
 import { recordAuditLog } from "@/lib/audit";
+import { rotateSession } from "@/lib/api-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +24,11 @@ export const dynamic = "force-dynamic";
  * with an `update` trigger. The UI calls `update({ maintainerOrgId })` from
  * `next-auth/react` after a successful POST here to refresh the in-memory
  * session without a full re-login.
+ *
+ * Session rotation: on a successful switch the previous session id is
+ * invalidated via `rotateSession` so a pre-switch token cannot be replayed
+ * against the new org scope. If rotation fails the switch is aborted and no
+ * half-switched state is persisted.
  */
 export async function POST(request: NextRequest) {
   const csrfError = assertSameOrigin(request);
@@ -86,6 +92,32 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Rotate the session before committing the switch. If rotation fails we
+  // abort without recording the switch so no half-switched state is left.
+  let rotated: Awaited<ReturnType<typeof rotateSession>>;
+  try {
+    rotated = await rotateSession({
+      sessionId: session.user.id,
+      orgId: normalized,
+    });
+  } catch {
+    await recordAuditLog({
+      action: "org_switch_failed",
+      actorId: session.user.id,
+      actorLogin: session.user.githubUsername ?? null,
+      metadata: {
+        fromOrg: session.user.maintainerOrgId ?? "default",
+        toOrg: normalized,
+        reason: "session_rotation_failed",
+      },
+    });
+
+    return NextResponse.json(
+      { error: "Session rotation failed; org switch aborted" },
+      { status: 500 }
+    );
+  }
+
   await recordAuditLog({
     action: "org_switched",
     actorId: session.user.id,
@@ -99,6 +131,8 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({
     maintainerOrgId: normalized,
     availableOrgs: available,
+    sessionId: rotated.sessionId,
+    csrfToken: rotated.csrfToken,
   });
 }
 

@@ -52,6 +52,10 @@ export interface SessionInfo {
 export interface SessionTokenClaims {
   iat?: unknown;
   exp?: unknown;
+  /** Session id claim; rotated on org switch so old ids stop being accepted. */
+  sid?: unknown;
+  /** Active organization id claim; updated by `rotateSession`. */
+  orgId?: unknown;
 }
 
 function toSeconds(claim: unknown): number | null {
