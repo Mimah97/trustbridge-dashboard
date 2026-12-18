@@ -27,6 +27,14 @@ export const ENV_VALIDATION_REASON_CODES = {
 export type EnvValidationReasonCode =
   (typeof ENV_VALIDATION_REASON_CODES)[keyof typeof ENV_VALIDATION_REASON_CODES];
 
+/**
+ * Platform-provided environment variables that are injected by the runtime
+ * (Node, Next.js, Vercel) rather than configured by operators. These are
+ * intentionally excluded from the `.env.example` / `docs/ENVIRONMENT.md`
+ * parity check.
+ */
+export const PLATFORM_ENV_VARS = ["NODE_ENV", "NEXT_RUNTIME", "VERCEL_ENV"] as const;
+
 const MAX_HTTP_URL_LENGTH = 2048;
 
 /**
@@ -233,7 +241,7 @@ export function parseDatabasePoolConfig(urlStr: string): DatabasePoolConfig {
 
     const pgbouncerStr = params.get("pgbouncer");
     if (pgbouncerStr !== null) {
-      config.pgbouncer = pgbouncerStr.toLowerCase() === "true" || pgbouncerStr === "1";
+      config.pgbouncer = pgbouncerStr === "true" || pgbouncerStr === "1";
     }
 
     const schemaStr = params.get("schema");
@@ -242,85 +250,150 @@ export function parseDatabasePoolConfig(urlStr: string): DatabasePoolConfig {
     }
 
     return config;
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("must be")) {
-      throw err;
-    }
-    throw new Error(`Invalid DATABASE_URL for pool configuration: ${urlStr}`);
-  }
-}
-
-/**
- * Common placeholder strings accepted by `new URL()` but useless at runtime.
- * Failing fast on these avoids half-booted dashboards pointed at a fake host.
- */
-function isPlaceholderUrl(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  return (
-    !normalized ||
-    /<[^>]*>|\.\.\.|change[-_ ]?me|placeholder|replace[-_ ]?me|your[-_ ]?(url|horizon|rpc|worker)|example\.(com|org|net)|^(todo|tbd|none|null|undefined|x+)$/.test(
-      normalized
-    )
-  );
-}
-
-/**
- * Required-or-explicitly-optional HTTP(S) URL field. Rejects non-http schemes,
- * oversized URLs, and placeholder values that would otherwise pass Zod's generic `.url()`.
- */
-function httpUrlField(name: string) {
-  return z
-    .string()
-    .min(1, `${name} is required`)
-    .max(MAX_HTTP_URL_LENGTH, `${name} must be at most ${MAX_HTTP_URL_LENGTH} characters`)
-    .url(`${name} must be a valid URL`)
-    .refine(
-      (value) => {
-        if (isPlaceholderUrl(value)) return false;
-        try {
-          const parsed = new URL(value);
-          return (
-            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-            Boolean(parsed.hostname)
-          );
-        } catch {
-          return false;
-        }
-      },
-      `${name} must be an http(s) URL with a real host (placeholders are not allowed)`
-    );
-}
-
-/**
- * Stable reason code emitted when a testnet contract id is paired with a
- * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
- */
-export const MIXED_NETWORK_REASON_CODE = "ENV_MIXED_NETWORK";
-
-type StellarNetwork = "pubnet" | "testnet" | "futurenet" | "unknown";
-
-/**
- * Infers the Stellar network from a URL host. Returns "unknown" when the host
- * does not carry a recognizable network marker (e.g. a custom proxy).
- */
-export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork {
-  if (!urlStr) return "unknown";
-  let host: string;
-  try {
-    host = new URL(urlStr).hostname.toLowerCase();
   } catch {
-    return "unknown";
+    return {};
   }
-  if (host.includes("testnet")) return "testnet";
-  if (host.includes("futurenet")) return "futurenet";
-  if (host.includes("horizon.stellar.org") || host.includes("sorobanrpc.com") || host.includes("mainnet")) {
-    return "pubnet";
-  }
-  return "unknown";
 }
 
 /**
- * Infers the Stellar network from a Soroban contract id. Soroban contract ids
- * are 56-char StrKey strings starting with `C`. The network is not encoded in
- * the id itself, so we only classify by well-known testnet contract prefixes
- * when present; otherwise "unknow
+ * Extracts the set of environment variable names read via `process.env.X`
+ * (dot or bracket notation) from a source file's contents. Used by the env
+ * parity test to keep `.env.example` and `docs/ENVIRONMENT.md` in sync with
+ * actual reads across `src/` and `scripts/`.
+ */
+export function extractProcessEnvReads(source: string): string[] {
+  const names = new Set<string>();
+  const dotPattern = /process\.env\.([A-Z][A-Z0-9_]*)/g;
+  const bracketPattern = /process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = dotPattern.exec(source)) !== null) {
+    names.add(match[1]);
+  }
+  while ((match = bracketPattern.exec(source)) !== null) {
+    names.add(match[1]);
+  }
+  return Array.from(names).sort();
+}
+
+/**
+ * Extracts the set of environment variable names declared in a `.env.example`
+ * file (lines of the form `NAME=...`, ignoring comments and blank lines).
+ */
+export function extractEnvExampleVars(contents: string): string[] {
+  const names = new Set<string>();
+  for (const line of contents.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = /^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(trimmed);
+    if (match) names.add(match[1]);
+  }
+  return Array.from(names).sort();
+}
+
+/**
+ * Extracts the set of environment variable names documented in
+ * `docs/ENVIRONMENT.md` (backticked or bare uppercase identifiers).
+ */
+export function extractDocumentedEnvVars(contents: string): string[] {
+  const names = new Set<string>();
+  const pattern = /\b([A-Z][A-Z0-9_]{2,})\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(contents)) !== null) {
+    names.add(match[1]);
+  }
+  return Array.from(names).sort();
+}
+
+/**
+ * Computes env vars that are read in code but missing from either
+ * `.env.example` or `docs/ENVIRONMENT.md`, excluding platform-provided vars.
+ */
+export function findUndocumentedEnvVars(params: {
+  reads: string[];
+  envExample: string[];
+  docs: string[];
+  allowlist?: readonly string[];
+}): { missingFromEnvExample: string[]; missingFromDocs: string[] } {
+  const allow = new Set(params.allowlist ?? PLATFORM_ENV_VARS);
+  const envExampleSet = new Set(params.envExample);
+  const docsSet = new Set(params.docs);
+  const relevant = params.reads.filter((name) => !allow.has(name));
+  return {
+    missingFromEnvExample: relevant.filter((name) => !envExampleSet.has(name)).sort(),
+    missingFromDocs: relevant.filter((name) => !docsSet.has(name)).sort(),
+  };
+}
+
+/**
+ * Zod schema for the runtime environment validated at startup.
+ */
+export const envSchema = z.object({
+  REGISTRY_MODE: z.string().optional(),
+  OUTBOX_WORKER_URL: z.string().url().max(MAX_HTTP_URL_LENGTH).optional(),
+  CONTRACT_ID: z.string().optional(),
+  SOROBAN_RPC_URL: z.string().url().max(MAX_HTTP_URL_LENGTH).optional(),
+  CSRF_SECRET: z.string().optional(),
+  GITHUB_WEBHOOK_SECRET: z.string().optional(),
+  GITHUB_ADMIN_TEAM: z.string().optional(),
+  GITHUB_OPERATOR_TEAM: z.string().optional(),
+  ALLOWED_MAINTAINER_ORGS: z.string().optional(),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+/**
+ * Validates the runtime environment. Returns a list of stable reason codes +
+ * messages for any invalid configuration, or an empty array when valid.
+ */
+export function validateEnv(
+  env: Record<string, string | undefined> = process.env,
+): Array<{ code: EnvValidationReasonCode; message: string }> {
+  const errors: Array<{ code: EnvValidationReasonCode; message: string }> = [];
+
+  const registryMode = env.REGISTRY_MODE;
+  if (registryMode !== undefined && registryMode !== "") {
+    const parsed = parseRegistryMode(registryMode);
+    if (!parsed || !VALID_REGISTRY_MODES.includes(parsed as RegistryMode)) {
+      errors.push({
+        code: ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE,
+        message: `REGISTRY_MODE must be one of: ${VALID_REGISTRY_MODES.join(", ")}`,
+      });
+    } else if (isContractBackedRegistryMode(parsed as RegistryMode)) {
+      if (!env.CONTRACT_ID?.trim()) {
+        errors.push({
+          code: ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED,
+          message: "CONTRACT_ID is required when REGISTRY_MODE is contract-backed",
+        });
+      }
+      if (!env.SOROBAN_RPC_URL?.trim()) {
+        errors.push({
+          code: ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED,
+          message: "SOROBAN_RPC_URL is required when REGISTRY_MODE is contract-backed",
+        });
+      }
+    }
+  }
+
+  if (env.NODE_ENV === "production") {
+    const csrfError = validateSigningSecret("CSRF_SECRET", env.CSRF_SECRET);
+    if (csrfError) errors.push(csrfError);
+    const webhookError = validateSigningSecret(
+      "GITHUB_WEBHOOK_SECRET",
+      env.GITHUB_WEBHOOK_SECRET,
+    );
+    if (webhookError) errors.push(webhookError);
+  }
+
+  const adminTeamError = validateGithubTeamEnv("GITHUB_ADMIN_TEAM", env.GITHUB_ADMIN_TEAM);
+  if (adminTeamError) errors.push(adminTeamError);
+  const operatorTeamError = validateGithubTeamEnv(
+    "GITHUB_OPERATOR_TEAM",
+    env.GITHUB_OPERATOR_TEAM,
+  );
+  if (operatorTeamError) errors.push(operatorTeamError);
+
+  const orgsError = validateAllowedMaintainerOrgsEnv(env.ALLOWED_MAINTAINER_ORGS);
+  if (orgsError) errors.push(orgsError);
+
+  return errors;
+}
