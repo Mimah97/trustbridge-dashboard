@@ -126,10 +126,43 @@ export function assertCsrf(request: NextRequest): NextResponse | null {
   return null;
 }
 
-const CSRF_SECRET =
-  process.env.NEXTAUTH_SECRET ||
-  process.env.CSRF_SECRET ||
-  "trustbridge-csrf-default-secret-key-32";
+/**
+ * Minimum length for the CSRF signing secret in production. Mirrors the
+ * requirement enforced by `src/lib/env-validation.ts` so a weak secret can
+ * never be used to sign tokens even if validation is bypassed.
+ */
+export const CSRF_SECRET_MIN_LENGTH = 32;
+
+/**
+ * Stable error code returned when the CSRF signing secret is missing or too
+ * weak in production. Documented in docs/ENVIRONMENT.md.
+ */
+export const CSRF_SECRET_INVALID_ERROR = "CSRF_SECRET_INVALID";
+
+/**
+ * Resolves the CSRF signing secret.
+ *
+ * In production, `CSRF_SECRET` is required and must be at least
+ * {@link CSRF_SECRET_MIN_LENGTH} characters; a missing or weak secret fails
+ * closed instead of silently falling back to a hardcoded default. Outside
+ * production the legacy fallback chain is preserved for local development.
+ */
+function resolveCsrfSecret(): string {
+  const csrfSecret = process.env.CSRF_SECRET;
+  if (process.env.NODE_ENV === "production") {
+    if (!csrfSecret || csrfSecret.length < CSRF_SECRET_MIN_LENGTH) {
+      throw new Error(
+        `${CSRF_SECRET_INVALID_ERROR}: CSRF_SECRET must be set to at least ${CSRF_SECRET_MIN_LENGTH} characters in production`
+      );
+    }
+    return csrfSecret;
+  }
+  return (
+    csrfSecret ||
+    process.env.NEXTAUTH_SECRET ||
+    "trustbridge-csrf-default-secret-key-32"
+  );
+}
 
 const CSRF_EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -144,7 +177,7 @@ export function generateCsrfToken(userId: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const data = `${userId}:${timestamp}:${salt}`;
   const hmac = crypto
-    .createHmac("sha256", CSRF_SECRET)
+    .createHmac("sha256", resolveCsrfSecret())
     .update(data)
     .digest("hex");
   return `${timestamp}.${salt}.${hmac}`;
@@ -176,7 +209,7 @@ export function validateCsrfToken(userId: string, token: string): boolean {
   }
   const data = `${userId}:${timestampStr}:${salt}`;
   const expectedHmac = crypto
-    .createHmac("sha256", CSRF_SECRET)
+    .createHmac("sha256", resolveCsrfSecret())
     .update(data)
     .digest("hex");
 
@@ -275,75 +308,4 @@ export const CSRF_INSECURE_COOKIE_ERROR = "Insecure CSRF cookie configuration";
  * | Path      | /           | /          |
  * | Max-Age   | 86400       | 86400      |
  *
- * `HttpOnly` is intentionally `false` in both environments: the
- * double-submit pattern requires client JS to read the cookie and echo it
- * back via the `x-csrf-token` header.
- */
-export interface CsrfCookieAttributes {
-  sameSite: "lax" | "strict";
-  secure: boolean;
-  httpOnly: boolean;
-  path: string;
-  maxAge: number;
-}
-
-/**
- * Returns true when the current runtime is a production deployment.
- * `NODE_ENV` is the canonical signal; `VERCEL_ENV` is honored as a
- * secondary signal for Vercel-hosted deployments.
- */
-export function isProductionEnv(): boolean {
-  return (
-    process.env.NODE_ENV === "production" ||
-    process.env.VERCEL_ENV === "production"
-  );
-}
-
-/**
- * Resolves the CSRF cookie attribute matrix for the current environment.
- *
- * Fails closed: throws {@link CSRF_INSECURE_COOKIE_ERROR} when production
- * would emit an insecure cookie (e.g. `SameSite=None` without `Secure`, or
- * `Secure` missing in prod).
- */
-export function getCsrfCookieAttributes(): CsrfCookieAttributes {
-  const production = isProductionEnv();
-
-  const attributes: CsrfCookieAttributes = production
-    ? {
-        sameSite: "strict",
-        secure: true,
-        httpOnly: false,
-        path: "/",
-        maxAge: CSRF_EXPIRY_MS / 1000,
-      }
-    : {
-        sameSite: "lax",
-        secure: false,
-        httpOnly: false,
-        path: "/",
-        maxAge: CSRF_EXPIRY_MS / 1000,
-      };
-
-  if (production) {
-    const insecure =
-      !attributes.secure ||
-      attributes.sameSite === "lax" ||
-      attributes.path !== "/";
-    if (insecure) {
-      throw new Error(CSRF_INSECURE_COOKIE_ERROR);
-    }
-  }
-
-  return attributes;
-}
-
-/**
- * Builds the `Set-Cookie` options for the double-submit CSRF cookie using
- * the environment-appropriate attribute matrix from
- * {@link getCsrfCookieAttributes}. Fails closed in production when the
- * matrix would be insecure.
- */
-export function getCsrfCookieOptions(): CsrfCookieAttributes {
-  return getCsrfCookieAttributes();
-}
+ * `HttpOnly` is intentionally `false` in both environments:
