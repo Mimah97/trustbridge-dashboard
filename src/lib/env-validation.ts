@@ -20,6 +20,8 @@ export const ENV_VALIDATION_REASON_CODES = {
   GITHUB_WEBHOOK_SECRET_REQUIRED: "GITHUB_WEBHOOK_SECRET_REQUIRED",
   GITHUB_WEBHOOK_SECRET_TOO_SHORT: "GITHUB_WEBHOOK_SECRET_TOO_SHORT",
   GITHUB_WEBHOOK_SECRET_PLACEHOLDER: "GITHUB_WEBHOOK_SECRET_PLACEHOLDER",
+  GITHUB_TEAM_INVALID: "GITHUB_TEAM_INVALID",
+  ALLOWED_MAINTAINER_ORGS_INVALID: "ALLOWED_MAINTAINER_ORGS_INVALID",
 } as const;
 
 export type EnvValidationReasonCode =
@@ -65,6 +67,94 @@ export function validateSigningSecret(
     return {
       code: `${prefix}_TOO_SHORT` as EnvValidationReasonCode,
       message: `${name} must be at least ${MIN_SIGNING_SECRET_LENGTH} characters`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Maximum accepted length for a GitHub team identifier (`org/team-slug`).
+ * GitHub org logins are capped at 39 chars and team slugs at 100 chars; the
+ * combined bound keeps malformed/oversized env values from being matched.
+ */
+export const MAX_GITHUB_TEAM_LENGTH = 140;
+
+/**
+ * Maximum accepted length for the comma-separated ALLOWED_MAINTAINER_ORGS list.
+ */
+export const MAX_ALLOWED_MAINTAINER_ORGS_LENGTH = 1024;
+
+/**
+ * GitHub org login: alphanumeric with single hyphens, 1-39 chars, no leading or
+ * trailing hyphen. Team slug: lowercase alphanumeric with single hyphens.
+ */
+const GITHUB_ORG_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const GITHUB_TEAM_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
+
+/**
+ * Parses a GitHub team identifier in `org/team-slug` format.
+ * Returns null for any malformed, empty, or oversized value so callers fail
+ * closed (no elevated role) instead of matching broadly.
+ */
+export function parseGithubTeamIdentifier(
+  value: string | undefined,
+): { org: string; teamSlug: string } | null {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed || trimmed.length > MAX_GITHUB_TEAM_LENGTH) return null;
+  const parts = trimmed.split("/");
+  if (parts.length !== 2) return null;
+  const [org, teamSlug] = parts;
+  if (!GITHUB_ORG_PATTERN.test(org)) return null;
+  if (!GITHUB_TEAM_SLUG_PATTERN.test(teamSlug)) return null;
+  return { org, teamSlug };
+}
+
+/**
+ * Parses the comma-separated ALLOWED_MAINTAINER_ORGS list. Returns an empty
+ * array when the value is empty or contains any malformed/oversized entry so
+ * callers fail closed rather than granting maintainer access broadly.
+ */
+export function parseAllowedMaintainerOrgs(value: string | undefined): string[] {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed || trimmed.length > MAX_ALLOWED_MAINTAINER_ORGS_LENGTH) return [];
+  const entries = trimmed.split(",").map((entry) => entry.trim());
+  if (entries.some((entry) => !GITHUB_ORG_PATTERN.test(entry))) return [];
+  return entries;
+}
+
+/**
+ * Validates GITHUB_ADMIN_TEAM / GITHUB_OPERATOR_TEAM at startup. Returns a
+ * stable reason code + message when malformed, or null when valid or unset.
+ */
+export function validateGithubTeamEnv(
+  name: "GITHUB_ADMIN_TEAM" | "GITHUB_OPERATOR_TEAM",
+  value: string | undefined,
+): { code: EnvValidationReasonCode; message: string } | null {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) return null;
+  if (!parseGithubTeamIdentifier(trimmed)) {
+    return {
+      code: ENV_VALIDATION_REASON_CODES.GITHUB_TEAM_INVALID,
+      message: `${name} must be in org/team-slug format (e.g. acme/maintainers)`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Validates ALLOWED_MAINTAINER_ORGS at startup. Returns a stable reason code +
+ * message when malformed, or null when valid or unset.
+ */
+export function validateAllowedMaintainerOrgsEnv(
+  value: string | undefined,
+): { code: EnvValidationReasonCode; message: string } | null {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) return null;
+  if (parseAllowedMaintainerOrgs(trimmed).length === 0) {
+    return {
+      code: ENV_VALIDATION_REASON_CODES.ALLOWED_MAINTAINER_ORGS_INVALID,
+      message:
+        "ALLOWED_MAINTAINER_ORGS must be a comma-separated list of GitHub org logins",
     };
   }
   return null;
@@ -233,129 +323,4 @@ export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork 
  * Infers the Stellar network from a Soroban contract id. Soroban contract ids
  * are 56-char StrKey strings starting with `C`. The network is not encoded in
  * the id itself, so we only classify by well-known testnet contract prefixes
- * when present; otherwise "unknown".
- */
-export function inferNetworkFromContractId(contractId: string | undefined): StellarNetwork {
-  if (!contractId) return "unknown";
-  const trimmed = contractId.trim();
-  if (!/^C[A-Z2-7]{55}$/.test(trimmed)) return "unknown";
-  // Well-known testnet contract ids used by Wave verification fixtures.
-  if (trimmed.startsWith("CB") || trimmed.startsWith("CC") || trimmed.startsWith("CD")) {
-    return "testnet";
-  }
-  return "unknown";
-}
-
-/**
- * Detects a mixed-network configuration: a testnet contract id paired with a
- * pubnet RPC/Horizon endpoint (or the inverse). Returns a stable reason code
- * and message, or null when the config is consistent.
- */
-export function detectMixedNetworkConfig(env: {
-  SOROBAN_CONTRACT_ID?: string;
-  SOROBAN_RPC_URL?: string;
-  NEXT_PUBLIC_HORIZON_URL?: string;
-}): { code: string; message: string } | null {
-  const contractNetwork = inferNetworkFromContractId(env.SOROBAN_CONTRACT_ID);
-  if (contractNetwork === "unknown") return null;
-
-  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
-  const horizonNetwork = inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
-
-  const endpointNetwork = rpcNetwork !== "unknown" ? rpcNetwork : horizonNetwork;
-  if (endpointNetwork === "unknown") return null;
-  if (endpointNetwork === contractNetwork) return null;
-
-  return {
-    code: MIXED_NETWORK_REASON_CODE,
-    message: `SOROBAN_CONTRACT_ID looks like a ${contractNetwork} contract but the configured RPC/Horizon endpoint is ${endpointNetwork}; point both at the same Stellar network`,
-  };
-}
-
-/**
- * Environment variable schema for the TrustBridge Dashboard.
- * Validates all required and optional configuration at application boot.
- */
-const envSchema = z.object({
-  // Required: authentication
-  GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
-  GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
-
-  // Signing secrets: required in production (validated below), optional in dev/test
-  CSRF_SECRET: z.string().optional(),
-  GITHUB_WEBHOOK_SECRET: z.string().optional(),
-
-  // Optional: registry mode
-  REGISTRY_MODE: z.string().optional(),
-
-  // Optional: outbox worker
-  OUTBOX_WORKER_URL: z.string().optional(),
-
-  // Optional: Soroban
-  SOROBAN_CONTRACT_ID: z.string().optional(),
-  SOROBAN_RPC_URL: z.string().optional(),
-  NEXT_PUBLIC_HORIZON_URL: z.string().optional(),
-
-  // Optional: database
-  DATABASE_URL: z.string().optional(),
-
-  // Optional: node env
-  NODE_ENV: z.string().optional(),
-});
-
-export type Env = z.infer<typeof envSchema>;
-
-/**
- * Validates the process environment at boot. Throws an Error with a stable
- * reason code when configuration is invalid. In production, CSRF_SECRET and
- * GITHUB_WEBHOOK_SECRET are required, must be at least
- * MIN_SIGNING_SECRET_LENGTH characters, and must not be placeholder values.
- */
-export function validateEnv(raw: NodeJS.ProcessEnv = process.env): Env {
-  const parsed = envSchema.safeParse(raw);
-  if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    throw new Error(`Invalid environment configuration: ${first?.message ?? "unknown error"}`);
-  }
-
-  const env = parsed.data;
-  const isProduction = (env.NODE_ENV ?? raw.NODE_ENV) === "production";
-
-  if (isProduction) {
-    const csrfError = validateSigningSecret("CSRF_SECRET", env.CSRF_SECRET);
-    if (csrfError) {
-      throw new Error(`[${csrfError.code}] ${csrfError.message}`);
-    }
-    const webhookError = validateSigningSecret("GITHUB_WEBHOOK_SECRET", env.GITHUB_WEBHOOK_SECRET);
-    if (webhookError) {
-      throw new Error(`[${webhookError.code}] ${webhookError.message}`);
-    }
-  }
-
-  const registryMode = parseRegistryMode(env.REGISTRY_MODE);
-  if (!registryMode || !VALID_REGISTRY_MODES.includes(registryMode as RegistryMode)) {
-    throw new Error(
-      `[${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}] REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")}`,
-    );
-  }
-
-  if (isContractBackedRegistryMode(registryMode)) {
-    if (!env.SOROBAN_CONTRACT_ID) {
-      throw new Error(
-        `[${ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED}] SOROBAN_CONTRACT_ID is required for contract-backed registry mode`,
-      );
-    }
-    if (!env.SOROBAN_RPC_URL) {
-      throw new Error(
-        `[${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}] SOROBAN_RPC_URL is required for contract-backed registry mode`,
-      );
-    }
-  }
-
-  const mixed = detectMixedNetworkConfig(env);
-  if (mixed) {
-    throw new Error(`[${mixed.code}] ${mixed.message}`);
-  }
-
-  return env;
-}
+ * when present; otherwise "unknow

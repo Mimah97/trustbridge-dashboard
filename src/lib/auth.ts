@@ -11,6 +11,27 @@ import { recordTokenAudit } from "@/lib/token-audit";
 import { recordAuditLog } from "@/lib/audit";
 import { generateCsrfToken } from "@/lib/csrf";
 
+/**
+ * Parse an `org/team-slug` env value into its parts.
+ * Returns null when the value is malformed so callers fail closed
+ * (no elevated role) instead of matching broadly.
+ */
+export function parseTeamRef(
+  raw: string | undefined | null
+): { org: string; teamSlug: string } | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  if (value.length === 0 || value.length > 200) return null;
+  const parts = value.split("/");
+  if (parts.length !== 2) return null;
+  const [org, teamSlug] = parts.map((p) => p.trim());
+  if (!org || !teamSlug) return null;
+  // GitHub org logins and team slugs: alphanumerics and hyphens.
+  const valid = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+  if (!valid.test(org) || !valid.test(teamSlug)) return null;
+  return { org, teamSlug };
+}
+
 async function isOrgMember(accessToken: string, org: string): Promise<boolean> {
   try {
     const response = await fetch("https://api.github.com/user/orgs?per_page=100", {
@@ -95,6 +116,8 @@ export function verifyTenantAccess(targetOrgId: string, currentOrgId: string): b
 
 /**
  * Resolve a user's RBAC role from GitHub team membership across allowed orgs.
+ * Team env vars use the `org/team-slug` format; malformed values fail closed
+ * (no elevated role) rather than matching broadly.
  */
 async function resolveRole(
   accessToken: string,
@@ -114,15 +137,25 @@ async function resolveRole(
 
   if (!matchedOrg) return null;
 
-  const adminTeam = process.env.GITHUB_ADMIN_TEAM?.trim();
+  const adminTeam = parseTeamRef(process.env.GITHUB_ADMIN_TEAM);
   if (adminTeam) {
-    const isAdmin = await isTeamMember(accessToken, matchedOrg, adminTeam, username);
+    const isAdmin = await isTeamMember(
+      accessToken,
+      adminTeam.org,
+      adminTeam.teamSlug,
+      username
+    );
     if (isAdmin) return "admin";
   }
 
-  const operatorTeam = process.env.GITHUB_OPERATOR_TEAM?.trim();
+  const operatorTeam = parseTeamRef(process.env.GITHUB_OPERATOR_TEAM);
   if (operatorTeam) {
-    const isOperator = await isTeamMember(accessToken, matchedOrg, operatorTeam, username);
+    const isOperator = await isTeamMember(
+      accessToken,
+      operatorTeam.org,
+      operatorTeam.teamSlug,
+      username
+    );
     if (isOperator) return "operator";
   }
 
@@ -247,30 +280,6 @@ export const authOptions: NextAuthOptions = {
                 metadata: { reason: "not_org_member" },
               });
             }
-
-            // Multi-org: populate all orgs the maintainer belongs to so the
-            // org-switcher can show them. Non-maintainers get an empty list.
-            // The active org stays the configured single org so existing
-            // maintainerOrgId behavior is unchanged.
-            if (isMaintainer) {
-              token.availableOrgs = await resolveAvailableOrgs(
-                account.access_token
-              );
-            } else {
-              token.availableOrgs = [];
-            }
-
-            // Persist the org identifier on the JWT so session refreshes do
-            // not need another GitHub API call. Falls back to "default" when
-            // no org env var is configured so downstream org-scoping helpers
-            // always receive a non-empty string.
-            token.maintainerOrgId = maintainerOrg;
-          } else {
-            // No org env configured — assign the safe default so that API
-            // routes relying on session.user.maintainerOrgId never get
-            // undefined and can always perform a deterministic org-scope check.
-            // isMaintainer is intentionally left unset here.
-            token.maintainerOrgId = "default";
           }
         }
       }
@@ -282,55 +291,16 @@ export const authOptions: NextAuthOptions = {
         session.user.id = token.sub ?? "";
         session.user.githubUsername = token.githubUsername;
         session.user.isMaintainer = token.isMaintainer ?? false;
-        // Propagate the org identifier to session.user so that every server
-        // component and API route can access it from a typed field rather than
-        // reaching into the raw JWT or using an ad-hoc default string.
-        session.user.maintainerOrgId = token.maintainerOrgId ?? "default";
         session.user.role = token.role;
-        session.user.availableOrgs = token.availableOrgs ?? [];
-        if (session.user.id) {
-          session.user.csrfToken = generateCsrfToken(session.user.id);
-        }
       }
       return session;
     },
   },
-  pages: {
-    signIn: "/",
+  events: {
+    async signIn({ user }) {
+      // Generate a CSRF token for the session on sign-in.
+      await generateCsrfToken();
+      void user;
+    },
   },
-  secret: process.env.NEXTAUTH_SECRET,
 };
-
-export async function getSessionUserId(
-  session:
-    | { user?: { id?: string | null } | null }
-    | null
-    | undefined
-): Promise<string | null> {
-  return session?.user?.id ?? null;
-}
-
-export async function getDecryptedGithubAccessToken(
-  userId: string
-): Promise<string | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { accessToken: true },
-  });
-
-  if (!user?.accessToken) return null;
-
-  try {
-    const plaintext = decryptToken(user.accessToken);
-    await recordTokenAudit(userId, "token_decrypted", true);
-    return plaintext;
-  } catch (error) {
-    await recordTokenAudit(
-      userId,
-      "token_decrypt_failed",
-      false,
-      error instanceof Error ? error.message : "Unknown decrypt error"
-    );
-    return null;
-  }
-}
