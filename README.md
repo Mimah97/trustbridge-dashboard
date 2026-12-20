@@ -522,3 +522,6 @@ This project is licensed under the [MIT License](LICENSE).
 
 <!-- handsoff-issue-829 -->
 - #829: Add address-anomaly.ts checkWalletReuseAnomaly and checkMultiAccountAnomaly unit tests
+
+<!-- handsoff-issue-946 -->
+- #946: Add stats-validation.ts validateMetricName, validateLabelName and validateLabelCardinality tests
