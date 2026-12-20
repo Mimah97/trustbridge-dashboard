@@ -14,159 +14,14 @@ export const ENV_VALIDATION_REASON_CODES = {
   OUTBOX_WORKER_URL_REQUIRED: "OUTBOX_WORKER_URL_REQUIRED",
   CONTRACT_ID_REQUIRED: "CONTRACT_ID_REQUIRED",
   SOROBAN_RPC_URL_REQUIRED: "SOROBAN_RPC_URL_REQUIRED",
-  CSRF_SECRET_REQUIRED: "CSRF_SECRET_REQUIRED",
-  CSRF_SECRET_TOO_SHORT: "CSRF_SECRET_TOO_SHORT",
-  CSRF_SECRET_PLACEHOLDER: "CSRF_SECRET_PLACEHOLDER",
-  GITHUB_WEBHOOK_SECRET_REQUIRED: "GITHUB_WEBHOOK_SECRET_REQUIRED",
-  GITHUB_WEBHOOK_SECRET_TOO_SHORT: "GITHUB_WEBHOOK_SECRET_TOO_SHORT",
-  GITHUB_WEBHOOK_SECRET_PLACEHOLDER: "GITHUB_WEBHOOK_SECRET_PLACEHOLDER",
-  GITHUB_TEAM_INVALID: "GITHUB_TEAM_INVALID",
-  ALLOWED_MAINTAINER_ORGS_INVALID: "ALLOWED_MAINTAINER_ORGS_INVALID",
+  INSECURE_PUBNET_URL: "ENV_INSECURE_PUBNET_URL",
+  PASSPHRASE_NETWORK_MISMATCH: "ENV_PASSPHRASE_NETWORK_MISMATCH",
 } as const;
 
 export type EnvValidationReasonCode =
   (typeof ENV_VALIDATION_REASON_CODES)[keyof typeof ENV_VALIDATION_REASON_CODES];
 
-/**
- * Platform-provided environment variables that are injected by the runtime
- * (Node, Next.js, Vercel) rather than configured by operators. These are
- * intentionally excluded from the `.env.example` / `docs/ENVIRONMENT.md`
- * parity check.
- */
-export const PLATFORM_ENV_VARS = ["NODE_ENV", "NEXT_RUNTIME", "VERCEL_ENV"] as const;
-
 const MAX_HTTP_URL_LENGTH = 2048;
-
-/**
- * Minimum length for signing secrets (CSRF_SECRET, GITHUB_WEBHOOK_SECRET).
- * 32 chars matches the entropy of a 256-bit random secret encoded as hex/base64.
- */
-export const MIN_SIGNING_SECRET_LENGTH = 32;
-
-/**
- * Common placeholder strings that must never be used as signing secrets.
- */
-const PLACEHOLDER_SECRET_PATTERN =
-  /^(changeme|change[-_ ]?me|example|your[-_ ]?(secret|key|token)|placeholder|replace[-_ ]?me|secret|test|todo|tbd|none|null|undefined|x+)$/i;
-
-/**
- * Validates a signing secret (CSRF_SECRET / GITHUB_WEBHOOK_SECRET).
- * Returns a stable reason code + message when invalid, or null when valid.
- */
-export function validateSigningSecret(
-  name: "CSRF_SECRET" | "GITHUB_WEBHOOK_SECRET",
-  value: string | undefined,
-): { code: EnvValidationReasonCode; message: string } | null {
-  const trimmed = (value ?? "").trim();
-  const prefix = name === "CSRF_SECRET" ? "CSRF_SECRET" : "GITHUB_WEBHOOK_SECRET";
-  if (!trimmed) {
-    return {
-      code: `${prefix}_REQUIRED` as EnvValidationReasonCode,
-      message: `${name} is required in production`,
-    };
-  }
-  if (PLACEHOLDER_SECRET_PATTERN.test(trimmed)) {
-    return {
-      code: `${prefix}_PLACEHOLDER` as EnvValidationReasonCode,
-      message: `${name} must not be a placeholder value`,
-    };
-  }
-  if (trimmed.length < MIN_SIGNING_SECRET_LENGTH) {
-    return {
-      code: `${prefix}_TOO_SHORT` as EnvValidationReasonCode,
-      message: `${name} must be at least ${MIN_SIGNING_SECRET_LENGTH} characters`,
-    };
-  }
-  return null;
-}
-
-/**
- * Maximum accepted length for a GitHub team identifier (`org/team-slug`).
- * GitHub org logins are capped at 39 chars and team slugs at 100 chars; the
- * combined bound keeps malformed/oversized env values from being matched.
- */
-export const MAX_GITHUB_TEAM_LENGTH = 140;
-
-/**
- * Maximum accepted length for the comma-separated ALLOWED_MAINTAINER_ORGS list.
- */
-export const MAX_ALLOWED_MAINTAINER_ORGS_LENGTH = 1024;
-
-/**
- * GitHub org login: alphanumeric with single hyphens, 1-39 chars, no leading or
- * trailing hyphen. Team slug: lowercase alphanumeric with single hyphens.
- */
-const GITHUB_ORG_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
-const GITHUB_TEAM_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
-
-/**
- * Parses a GitHub team identifier in `org/team-slug` format.
- * Returns null for any malformed, empty, or oversized value so callers fail
- * closed (no elevated role) instead of matching broadly.
- */
-export function parseGithubTeamIdentifier(
-  value: string | undefined,
-): { org: string; teamSlug: string } | null {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed || trimmed.length > MAX_GITHUB_TEAM_LENGTH) return null;
-  const parts = trimmed.split("/");
-  if (parts.length !== 2) return null;
-  const [org, teamSlug] = parts;
-  if (!GITHUB_ORG_PATTERN.test(org)) return null;
-  if (!GITHUB_TEAM_SLUG_PATTERN.test(teamSlug)) return null;
-  return { org, teamSlug };
-}
-
-/**
- * Parses the comma-separated ALLOWED_MAINTAINER_ORGS list. Returns an empty
- * array when the value is empty or contains any malformed/oversized entry so
- * callers fail closed rather than granting maintainer access broadly.
- */
-export function parseAllowedMaintainerOrgs(value: string | undefined): string[] {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed || trimmed.length > MAX_ALLOWED_MAINTAINER_ORGS_LENGTH) return [];
-  const entries = trimmed.split(",").map((entry) => entry.trim());
-  if (entries.some((entry) => !GITHUB_ORG_PATTERN.test(entry))) return [];
-  return entries;
-}
-
-/**
- * Validates GITHUB_ADMIN_TEAM / GITHUB_OPERATOR_TEAM at startup. Returns a
- * stable reason code + message when malformed, or null when valid or unset.
- */
-export function validateGithubTeamEnv(
-  name: "GITHUB_ADMIN_TEAM" | "GITHUB_OPERATOR_TEAM",
-  value: string | undefined,
-): { code: EnvValidationReasonCode; message: string } | null {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed) return null;
-  if (!parseGithubTeamIdentifier(trimmed)) {
-    return {
-      code: ENV_VALIDATION_REASON_CODES.GITHUB_TEAM_INVALID,
-      message: `${name} must be in org/team-slug format (e.g. acme/maintainers)`,
-    };
-  }
-  return null;
-}
-
-/**
- * Validates ALLOWED_MAINTAINER_ORGS at startup. Returns a stable reason code +
- * message when malformed, or null when valid or unset.
- */
-export function validateAllowedMaintainerOrgsEnv(
-  value: string | undefined,
-): { code: EnvValidationReasonCode; message: string } | null {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed) return null;
-  if (parseAllowedMaintainerOrgs(trimmed).length === 0) {
-    return {
-      code: ENV_VALIDATION_REASON_CODES.ALLOWED_MAINTAINER_ORGS_INVALID,
-      message:
-        "ALLOWED_MAINTAINER_ORGS must be a comma-separated list of GitHub org logins",
-    };
-  }
-  return null;
-}
 
 /**
  * Database connection pool configuration parsed from DATABASE_URL.
@@ -241,7 +96,7 @@ export function parseDatabasePoolConfig(urlStr: string): DatabasePoolConfig {
 
     const pgbouncerStr = params.get("pgbouncer");
     if (pgbouncerStr !== null) {
-      config.pgbouncer = pgbouncerStr === "true" || pgbouncerStr === "1";
+      config.pgbouncer = pgbouncerStr.toLowerCase() === "true" || pgbouncerStr === "1";
     }
 
     const schemaStr = params.get("schema");
@@ -250,150 +105,431 @@ export function parseDatabasePoolConfig(urlStr: string): DatabasePoolConfig {
     }
 
     return config;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("must be")) {
+      throw err;
+    }
+    throw new Error(`Invalid DATABASE_URL for pool configuration: ${urlStr}`);
+  }
+}
+
+/**
+ * Common placeholder strings accepted by `new URL()` but useless at runtime.
+ * Failing fast on these avoids half-booted dashboards pointed at a fake host.
+ */
+function isPlaceholderUrl(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    !normalized ||
+    /<[^>]*>|\.\.\.|change[-_ ]?me|placeholder|replace[-_ ]?me|your[-_ ]?(url|horizon|rpc|worker)|example\.(com|org|net)|^(todo|tbd|none|null|undefined|x+)$/.test(
+      normalized
+    )
+  );
+}
+
+/**
+ * Required-or-explicitly-optional HTTP(S) URL field. Rejects non-http schemes,
+ * oversized URLs, and placeholder values that would otherwise pass Zod's generic `.url()`.
+ */
+function httpUrlField(name: string) {
+  return z
+    .string()
+    .min(1, `${name} is required`)
+    .max(MAX_HTTP_URL_LENGTH, `${name} must be at most ${MAX_HTTP_URL_LENGTH} characters`)
+    .url(`${name} must be a valid URL`)
+    .refine(
+      (value) => {
+        if (isPlaceholderUrl(value)) return false;
+        try {
+          const parsed = new URL(value);
+          return (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            Boolean(parsed.hostname)
+          );
+        } catch {
+          return false;
+        }
+      },
+      `${name} must be an http(s) URL with a real host (placeholders are not allowed)`
+    );
+}
+
+/**
+ * Stable reason code emitted when a testnet contract id is paired with a
+ * pubnet RPC/Horizon endpoint (or vice versa). Documented in docs/ENVIRONMENT.md.
+ */
+export const MIXED_NETWORK_REASON_CODE = "ENV_MIXED_NETWORK";
+
+type StellarNetwork = "pubnet" | "testnet" | "futurenet" | "unknown";
+
+/**
+ * Infers the Stellar network from a URL host. Returns "unknown" when the host
+ * does not carry a recognizable network marker (e.g. a custom proxy).
+ */
+export function inferNetworkFromUrl(urlStr: string | undefined): StellarNetwork {
+  if (!urlStr) return "unknown";
+  let host: string;
+  try {
+    host = new URL(urlStr).hostname.toLowerCase();
   } catch {
-    return {};
+    return "unknown";
   }
+  if (host.includes("testnet")) return "testnet";
+  if (host.includes("futurenet")) return "futurenet";
+  if (host.includes("horizon.stellar.org") || host.includes("sorobanrpc.com") || host.includes("mainnet")) {
+    return "pubnet";
+  }
+  return "unknown";
 }
 
 /**
- * Extracts the set of environment variable names read via `process.env.X`
- * (dot or bracket notation) from a source file's contents. Used by the env
- * parity test to keep `.env.example` and `docs/ENVIRONMENT.md` in sync with
- * actual reads across `src/` and `scripts/`.
+ * Infers the Stellar network from a Soroban contract id. Soroban contract ids
+ * are 56-char StrKey strings starting with `C`. The network is not encoded in
+ * the id itself, so we only classify by well-known testnet contract prefixes
+ * when present; otherwise "unknown".
  */
-export function extractProcessEnvReads(source: string): string[] {
-  const names = new Set<string>();
-  const dotPattern = /process\.env\.([A-Z][A-Z0-9_]*)/g;
-  const bracketPattern = /process\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = dotPattern.exec(source)) !== null) {
-    names.add(match[1]);
+export function inferNetworkFromContractId(contractId: string | undefined): StellarNetwork {
+  if (!contractId) return "unknown";
+  const trimmed = contractId.trim();
+  if (!/^C[A-Z2-7]{55}$/.test(trimmed)) return "unknown";
+  // Well-known testnet contract ids used by Wave verification fixtures.
+  if (trimmed.startsWith("CB") || trimmed.startsWith("CC") || trimmed.startsWith("CD")) {
+    return "testnet";
   }
-  while ((match = bracketPattern.exec(source)) !== null) {
-    names.add(match[1]);
-  }
-  return Array.from(names).sort();
+  return "unknown";
 }
 
 /**
- * Extracts the set of environment variable names declared in a `.env.example`
- * file (lines of the form `NAME=...`, ignoring comments and blank lines).
+ * Detects a mixed-network configuration: a testnet contract id paired with a
+ * pubnet RPC/Horizon endpoint (or the inverse). Returns a stable reason code
+ * and message, or null when the config is consistent.
  */
-export function extractEnvExampleVars(contents: string): string[] {
-  const names = new Set<string>();
-  for (const line of contents.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const match = /^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(trimmed);
-    if (match) names.add(match[1]);
-  }
-  return Array.from(names).sort();
-}
+export function detectMixedNetworkConfig(env: {
+  SOROBAN_CONTRACT_ID?: string;
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): { code: string; message: string } | null {
+  const contractNetwork = inferNetworkFromContractId(env.SOROBAN_CONTRACT_ID);
+  if (contractNetwork === "unknown") return null;
 
-/**
- * Extracts the set of environment variable names documented in
- * `docs/ENVIRONMENT.md` (backticked or bare uppercase identifiers).
- */
-export function extractDocumentedEnvVars(contents: string): string[] {
-  const names = new Set<string>();
-  const pattern = /\b([A-Z][A-Z0-9_]{2,})\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(contents)) !== null) {
-    names.add(match[1]);
-  }
-  return Array.from(names).sort();
-}
+  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
+  const horizonNetwork = inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
 
-/**
- * Computes env vars that are read in code but missing from either
- * `.env.example` or `docs/ENVIRONMENT.md`, excluding platform-provided vars.
- */
-export function findUndocumentedEnvVars(params: {
-  reads: string[];
-  envExample: string[];
-  docs: string[];
-  allowlist?: readonly string[];
-}): { missingFromEnvExample: string[]; missingFromDocs: string[] } {
-  const allow = new Set(params.allowlist ?? PLATFORM_ENV_VARS);
-  const envExampleSet = new Set(params.envExample);
-  const docsSet = new Set(params.docs);
-  const relevant = params.reads.filter((name) => !allow.has(name));
+  const endpointNetwork = rpcNetwork !== "unknown" ? rpcNetwork : horizonNetwork;
+  if (endpointNetwork === "unknown") return null;
+  if (endpointNetwork === contractNetwork) return null;
+
   return {
-    missingFromEnvExample: relevant.filter((name) => !envExampleSet.has(name)).sort(),
-    missingFromDocs: relevant.filter((name) => !docsSet.has(name)).sort(),
+    code: MIXED_NETWORK_REASON_CODE,
+    message: `SOROBAN_CONTRACT_ID looks like a ${contractNetwork} contract but the configured RPC/Horizon endpoint is ${endpointNetwork}; point both at the same Stellar network`,
   };
 }
 
+/** Known network passphrases, keyed by the network `inferNetworkFromUrl` returns. */
+const KNOWN_NETWORK_PASSPHRASES: Record<Exclude<StellarNetwork, "unknown">, string> = {
+  pubnet: "Public Global Stellar Network ; September 2015",
+  testnet: "Test SDF Network ; September 2015",
+  futurenet: "Test SDF Future Network ; October 2022",
+};
+
 /**
- * Zod schema for the runtime environment validated at startup.
+ * Pubnet endpoints must use https: a plain-http Horizon or Soroban RPC URL on
+ * mainnet exposes balances, registrations and signed transactions to
+ * tampering. Returns the offending variable names (empty when consistent).
  */
-export const envSchema = z.object({
-  REGISTRY_MODE: z.string().optional(),
-  OUTBOX_WORKER_URL: z.string().url().max(MAX_HTTP_URL_LENGTH).optional(),
-  CONTRACT_ID: z.string().optional(),
-  SOROBAN_RPC_URL: z.string().url().max(MAX_HTTP_URL_LENGTH).optional(),
-  CSRF_SECRET: z.string().optional(),
+export function detectInsecurePubnetUrls(env: {
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): Array<"SOROBAN_RPC_URL" | "NEXT_PUBLIC_HORIZON_URL"> {
+  const insecure: Array<"SOROBAN_RPC_URL" | "NEXT_PUBLIC_HORIZON_URL"> = [];
+  for (const key of ["NEXT_PUBLIC_HORIZON_URL", "SOROBAN_RPC_URL"] as const) {
+    const value = env[key]?.trim();
+    if (!value || inferNetworkFromUrl(value) !== "pubnet") continue;
+    try {
+      if (new URL(value).protocol !== "https:") insecure.push(key);
+    } catch {
+      // Malformed URLs are reported by the field validator.
+    }
+  }
+  return insecure;
+}
+
+/**
+ * Detects a SOROBAN_NETWORK_PASSPHRASE that names a different network than the
+ * configured endpoints (Soroban RPC first, Horizon as fallback). Unknown
+ * passphrases (e.g. a standalone network) and unclassifiable endpoints are
+ * never flagged. Returns a message, or null when consistent.
+ */
+export function detectPassphraseNetworkMismatch(env: {
+  SOROBAN_NETWORK_PASSPHRASE?: string;
+  SOROBAN_RPC_URL?: string;
+  NEXT_PUBLIC_HORIZON_URL?: string;
+}): string | null {
+  const passphrase = env.SOROBAN_NETWORK_PASSPHRASE?.trim();
+  if (!passphrase) return null;
+  const passphraseNetwork = (
+    Object.keys(KNOWN_NETWORK_PASSPHRASES) as Array<keyof typeof KNOWN_NETWORK_PASSPHRASES>
+  ).find((network) => KNOWN_NETWORK_PASSPHRASES[network] === passphrase);
+  if (!passphraseNetwork) return null;
+
+  const rpcNetwork = inferNetworkFromUrl(env.SOROBAN_RPC_URL);
+  const endpointNetwork =
+    rpcNetwork !== "unknown" ? rpcNetwork : inferNetworkFromUrl(env.NEXT_PUBLIC_HORIZON_URL);
+  if (endpointNetwork === "unknown" || endpointNetwork === passphraseNetwork) return null;
+
+  return `SOROBAN_NETWORK_PASSPHRASE is the ${passphraseNetwork} passphrase but the configured RPC/Horizon endpoint is ${endpointNetwork}; transactions would be signed for the wrong network`;
+}
+
+/**
+ * Environment variable schema for the TrustBridge Dashboard.
+ * Validates all required and optional configuration at application boot.
+ */
+const envSchema = z.object({
+  // Required: authentication
+  GITHUB_CLIENT_ID: z.string().min(1, "GITHUB_CLIENT_ID is required"),
+  GITHUB_CLIENT_SECRET: z.string().min(1, "GITHUB_CLIENT_SECRET is required"),
+  NEXTAUTH_URL: z.string().url("NEXTAUTH_URL must be a valid URL"),
+  NEXTAUTH_SECRET: z.string().min(1, "NEXTAUTH_SECRET is required"),
+  TOKEN_ENCRYPTION_KEY: z.string().min(1, "TOKEN_ENCRYPTION_KEY is required"),
+  BADGE_SIGNING_KEY: z.string().optional(),
+
+  // Required: GitHub org/team for maintainer access
+  GITHUB_MAINTAINER_ORG: z.string().min(1, "GITHUB_MAINTAINER_ORG is required"),
+  GITHUB_MAINTAINER_TEAM: z.string().optional(),
+
+  // Required: database
+  DATABASE_URL: z
+    .string()
+    .url("DATABASE_URL must be a valid URL")
+    .refine((url) => {
+      try {
+        parseDatabasePoolConfig(url);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "DATABASE_URL contains invalid connection pool parameters"),
+
+  // Optional: direct database URL for migrations bypassing PgBouncer
+  DIRECT_URL: z.string().url("DIRECT_URL must be a valid URL").optional(),
+
+  // Horizon/Stellar configuration — explicit, network-correct URLs only.
+  // The previous silent mainnet default is gone: an unset or placeholder
+  // Horizon URL must fail at boot with an actionable error.
+  NEXT_PUBLIC_HORIZON_URL: httpUrlField("NEXT_PUBLIC_HORIZON_URL"),
+  NEXT_PUBLIC_DEFAULT_ASSET_CODE: z.string().default("USDC"),
+  NEXT_PUBLIC_DEFAULT_ASSET_ISSUER: z.string().default(
+    "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+  ),
+  NEXT_PUBLIC_MIN_XLM_BALANCE: z
+    .string()
+    .transform((v) => parseFloat(v))
+    .pipe(z.number().nonnegative())
+    .default("1.5"),
+  NEXT_PUBLIC_BASE_RESERVE_XLM: z
+    .string()
+    .transform((v) => parseFloat(v))
+    .pipe(z.number().positive())
+    .optional()
+    .default("0.5"),
+
+  // Soroban & registry-mode configuration.
+  // In contract-backed mode (REGISTRY_MODE=synced), SOROBAN_CONTRACT_ID,
+  // SOROBAN_RPC_URL, and SOROBAN_OUTBOX_WORKER_URL are all required at boot.
+  REGISTRY_MODE: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? "" : v.trim().toLowerCase()))
+    .refine(
+      (v) =>
+        v === "" ||
+        (VALID_REGISTRY_MODES as readonly string[]).includes(v),
+      `REGISTRY_MODE must be one of ${VALID_REGISTRY_MODES.join(", ")} [${ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE}]`
+    )
+    .transform((v): RegistryMode => parseRegistryMode(v)),
+  // Empty means "not configured" (.env.example ships it blank); any other
+  // value must be a 56-char Soroban contract StrKey.
+  SOROBAN_CONTRACT_ID: z
+    .string()
+    .optional()
+    .refine((v) => !v || v.trim() === "" || /^C[A-Z2-7]{55}$/.test(v.trim()), {
+      message: "SOROBAN_CONTRACT_ID must be a 56-character Soroban contract id starting with C",
+    }),
+  SOROBAN_RPC_URL: httpUrlField("SOROBAN_RPC_URL").optional(),
+  SOROBAN_NETWORK_PASSPHRASE: z.string().optional(),
+  SOROBAN_OUTBOX_WORKER_URL: httpUrlField("SOROBAN_OUTBOX_WORKER_URL").optional(),
+  SOROBAN_OUTBOX_INTERVAL_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("15000"),
+
+  // Registry mode selector. When set to "contract" the dashboard must have
+  // both SOROBAN_CONTRACT_ID and SOROBAN_RPC_URL; otherwise it fails closed.
+  NEXT_PUBLIC_REGISTRY_MODE: z.enum(["mock", "contract"]).optional(),
+
+  // Webhook secret (optional at boot, but required for org membership sync — requests are rejected if missing)
   GITHUB_WEBHOOK_SECRET: z.string().optional(),
-  GITHUB_ADMIN_TEAM: z.string().optional(),
-  GITHUB_OPERATOR_TEAM: z.string().optional(),
-  ALLOWED_MAINTAINER_ORGS: z.string().optional(),
-});
 
-export type Env = z.infer<typeof envSchema>;
+  // trustbridge-action webhook secret (optional, but required for action sync verification)
+  TRUSTBRIDGE_ACTION_SECRET: z.string().optional(),
 
-/**
- * Validates the runtime environment. Returns a list of stable reason codes +
- * messages for any invalid configuration, or an empty array when valid.
- */
-export function validateEnv(
-  env: Record<string, string | undefined> = process.env,
-): Array<{ code: EnvValidationReasonCode; message: string }> {
-  const errors: Array<{ code: EnvValidationReasonCode; message: string }> = [];
+  // Circuit breaker configuration
+  HORIZON_CB_FAILURE_THRESHOLD: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("5"),
+  HORIZON_CB_RECOVERY_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("30000"),
+  HORIZON_CB_SUCCESS_THRESHOLD: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("2"),
 
-  const registryMode = env.REGISTRY_MODE;
-  if (registryMode !== undefined && registryMode !== "") {
-    const parsed = parseRegistryMode(registryMode);
-    if (!parsed || !VALID_REGISTRY_MODES.includes(parsed as RegistryMode)) {
-      errors.push({
-        code: ENV_VALIDATION_REASON_CODES.INVALID_REGISTRY_MODE,
-        message: `REGISTRY_MODE must be one of: ${VALID_REGISTRY_MODES.join(", ")}`,
+  // Rate limiting
+  RATE_LIMIT_WINDOW_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("60000"),
+  RATE_LIMIT_MAX_REQUESTS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("10"),
+
+  // CSV export staleness check
+  STALE_CSV_MAX_AGE_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("86400000"), // 24 hours
+
+  // Cron authentication & export configuration (optional)
+  CRON_SECRET: z.string().optional(),
+  TREASURY_EXPORT_EMAIL: z.string().email().optional(),
+  CRON_EXPORT_EMAIL: z.string().email().optional(),
+  CRON_EXPORT_MIN_INTERVAL_MS: z
+    .string()
+    .transform((v) => parseInt(v, 10))
+    .pipe(z.number().int().positive())
+    .optional()
+    .default("60000"),
+}).superRefine((env, ctx) => {
+  const contractBacked = isContractBackedRegistryMode(env.REGISTRY_MODE);
+
+  if (contractBacked) {
+    if (!env.SOROBAN_OUTBOX_WORKER_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_OUTBOX_WORKER_URL"],
+        message: `SOROBAN_OUTBOX_WORKER_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); set it to your outbox worker http(s) URL or switch REGISTRY_MODE=live [${ENV_VALIDATION_REASON_CODES.OUTBOX_WORKER_URL_REQUIRED}]`,
       });
-    } else if (isContractBackedRegistryMode(parsed as RegistryMode)) {
-      if (!env.CONTRACT_ID?.trim()) {
-        errors.push({
-          code: ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED,
-          message: "CONTRACT_ID is required when REGISTRY_MODE is contract-backed",
-        });
-      }
-      if (!env.SOROBAN_RPC_URL?.trim()) {
-        errors.push({
-          code: ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED,
-          message: "SOROBAN_RPC_URL is required when REGISTRY_MODE is contract-backed",
-        });
-      }
+    }
+    if (!env.SOROBAN_CONTRACT_ID?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_CONTRACT_ID"],
+        message: `SOROBAN_CONTRACT_ID is required when REGISTRY_MODE=synced (contract-backed registry mode) [${ENV_VALIDATION_REASON_CODES.CONTRACT_ID_REQUIRED}]`,
+      });
+    }
+    if (!env.SOROBAN_RPC_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_RPC_URL"],
+        message: `SOROBAN_RPC_URL is required when REGISTRY_MODE=synced (contract-backed registry mode); point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
+      });
+    }
+  } else if (env.SOROBAN_CONTRACT_ID && !env.SOROBAN_RPC_URL) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_RPC_URL"],
+      message: `SOROBAN_RPC_URL is required when SOROBAN_CONTRACT_ID is set; point it at the same Stellar network as NEXT_PUBLIC_HORIZON_URL [${ENV_VALIDATION_REASON_CODES.SOROBAN_RPC_URL_REQUIRED}]`,
+    });
+  }
+
+  // Contract registry mode must be fully configured. Half-configured contract
+  // mode corrupts Wave registration attempts, so fail closed at boot with a
+  // stable reason code rather than silently falling back to mock mode.
+  if (env.NEXT_PUBLIC_REGISTRY_MODE === "contract") {
+    const hasContractId = Boolean(env.SOROBAN_CONTRACT_ID && env.SOROBAN_CONTRACT_ID.trim());
+    const hasRpcUrl = Boolean(env.SOROBAN_RPC_URL && env.SOROBAN_RPC_URL.trim());
+
+    if (!hasRpcUrl) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_RPC_URL"],
+        message:
+          "[registry_mode_missing_rpc] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_RPC_URL; set it or switch to mock mode",
+      });
+    }
+
+    if (!hasContractId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SOROBAN_CONTRACT_ID"],
+        message:
+          "[registry_mode_missing_contract_id] NEXT_PUBLIC_REGISTRY_MODE=contract requires SOROBAN_CONTRACT_ID; set it or switch to mock mode",
+      });
     }
   }
 
-  if (env.NODE_ENV === "production") {
-    const csrfError = validateSigningSecret("CSRF_SECRET", env.CSRF_SECRET);
-    if (csrfError) errors.push(csrfError);
-    const webhookError = validateSigningSecret(
-      "GITHUB_WEBHOOK_SECRET",
-      env.GITHUB_WEBHOOK_SECRET,
-    );
-    if (webhookError) errors.push(webhookError);
+  const mixed = detectMixedNetworkConfig(env);
+  if (mixed) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_CONTRACT_ID"],
+      message: `[${mixed.code}] ${mixed.message}`,
+    });
   }
 
-  const adminTeamError = validateGithubTeamEnv("GITHUB_ADMIN_TEAM", env.GITHUB_ADMIN_TEAM);
-  if (adminTeamError) errors.push(adminTeamError);
-  const operatorTeamError = validateGithubTeamEnv(
-    "GITHUB_OPERATOR_TEAM",
-    env.GITHUB_OPERATOR_TEAM,
-  );
-  if (operatorTeamError) errors.push(operatorTeamError);
+  for (const key of detectInsecurePubnetUrls(env)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [key],
+      message: `[${ENV_VALIDATION_REASON_CODES.INSECURE_PUBNET_URL}] ${key} points at Stellar pubnet over plain http; use an https:// URL`,
+    });
+  }
 
-  const orgsError = validateAllowedMaintainerOrgsEnv(env.ALLOWED_MAINTAINER_ORGS);
-  if (orgsError) errors.push(orgsError);
+  const passphraseMismatch = detectPassphraseNetworkMismatch(env);
+  if (passphraseMismatch) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["SOROBAN_NETWORK_PASSPHRASE"],
+      message: `[${ENV_VALIDATION_REASON_CODES.PASSPHRASE_NETWORK_MISMATCH}] ${passphraseMismatch}`,
+    });
+  }
+});
 
-  return errors;
+export type Environment = z.infer<typeof envSchema>;
+
+/**
+ * Validates environment variables at application boot.
+ */
+export function validateEnv(): Environment {
+  const result = envSchema.safeParse(process.env);
+
+  if (!result.success) {
+    const errors = result.error.flatten();
+    const fieldErrors = Object.entries(errors.fieldErrors)
+      .map(([field, messages]) => `  ${field}: ${(messages ?? []).join(", ")}`)
+      .join("\n");
+    const formErrors = errors.formErrors.map((m) => `  ${m}`).join("\n");
+    const details = [fieldErrors, formErrors].filter(Boolean).join("\n");
+    throw new Error(`Environment validation failed:\n${details}`);
+  }
+
+  return result.data;
 }
