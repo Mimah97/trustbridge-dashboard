@@ -37,8 +37,21 @@ export function defaultVisibleColumns(): Set<ContributorColumnKey> {
   );
 }
 
+/**
+ * Exhaustive mapping from every ReadinessStatus to whether it needs attention.
+ * The `satisfies Record<ReadinessStatus, boolean>` clause is a compile-time
+ * exhaustiveness guard: adding a new ReadinessStatus without updating this
+ * map fails typechecking, so new statuses cannot be silently excluded from
+ * the needs-attention filter.
+ */
+const READINESS_NEEDS_ATTENTION: Record<ReadinessStatus, boolean> = {
+  ready: false,
+  low_reserve: true,
+  not_ready: true,
+} satisfies Record<ReadinessStatus, boolean>;
+
 export function readinessNeedsAttention(readiness: ReadinessStatus): boolean {
-  return readiness !== "ready";
+  return READINESS_NEEDS_ATTENTION[readiness];
 }
 
 export function filterContributors(

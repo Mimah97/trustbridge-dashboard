@@ -18,6 +18,12 @@
  *
  * No session is needed: /status is deliberately outside the middleware auth
  * matcher (src/middleware.ts), so the smoke test also proves it stays public.
+ *
+ * Issue #906 — every page and public API response must carry the baseline
+ * security headers (CSP, frame-ancestors, Referrer-Policy, and HSTS on
+ * production-like runs). The assertions below pin those headers on /status and
+ * on the public /api/health route so a config refactor cannot silently drop
+ * them.
  */
 
 import { test, expect } from "@playwright/test";
@@ -60,10 +66,42 @@ const componentRows = [
   "Data freshness",
 ];
 
+/**
+ * Issue #906 — baseline security headers expected on every page and public API
+ * response. HSTS is only asserted on production-like runs (see
+ * docs/E2E_TESTING.md); local http:// runs cannot set it.
+ */
+function assertSecurityHeaders(headers: Record<string, string>, label: string) {
+  const csp = headers["content-security-policy"];
+  expect(csp, `${label}: missing Content-Security-Policy`).toBeTruthy();
+  expect(csp, `${label}: CSP must set frame-ancestors`).toMatch(
+    /frame-ancestors\s+'none'/
+  );
+
+  const referrer = headers["referrer-policy"];
+  expect(referrer, `${label}: missing Referrer-Policy`).toBeTruthy();
+  expect(referrer, `${label}: unexpected Referrer-Policy`).toMatch(
+    /strict-origin-when-cross-origin|no-referrer/
+  );
+
+  if (process.env.E2E_PRODUCTION_LIKE === "1") {
+    const hsts = headers["strict-transport-security"];
+    expect(hsts, `${label}: missing Strict-Transport-Security`).toBeTruthy();
+    expect(hsts, `${label}: HSTS must set max-age`).toMatch(/max-age=\d+/);
+  }
+}
+
 test.describe("Status page smoke", () => {
   test("loads without auth and renders the health overview", async ({ page }) => {
     // No session helpers on purpose — /status must stay public.
-    await page.goto("/status");
+    const response = await page.goto("/status");
+
+    // Issue #906 — the page response must carry the baseline security headers.
+    expect(response, "/status: no response").toBeTruthy();
+    assertSecurityHeaders(
+      response!.headers(),
+      "/status"
+    );
 
     // Scope to <main> so the global Header's nav links (which also contain
     // "Dashboard") cannot collide with the component rows.
@@ -124,5 +162,14 @@ test.describe("Status page smoke", () => {
     await expect(
       main.getByRole("button", { name: "Check service status now" })
     ).toBeEnabled();
+  });
+
+  test("public /api/health response carries the security headers", async ({
+    request,
+  }) => {
+    // Issue #906 — the public API route must also carry the baseline headers.
+    const response = await request.get("/api/health");
+    expect(response.ok(), "/api/health: non-OK status").toBeTruthy();
+    assertSecurityHeaders(response.headers(), "/api/health");
   });
 });

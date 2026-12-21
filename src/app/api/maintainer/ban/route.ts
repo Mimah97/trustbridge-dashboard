@@ -8,6 +8,7 @@ import {
   unbanContributor,
   dryRunBulkBan,
   BanServiceError,
+  BULK_BAN_MAX_HANDLES,
 } from "@/lib/ban-service";
 
 export const runtime = "nodejs";
@@ -18,12 +19,13 @@ function banErrorResponse(error: unknown): NextResponse {
     const status =
       error.code === "SELF_UNBAN_FORBIDDEN" || error.code === "SELF_BAN_FORBIDDEN"
         ? 403
-        : error.code === "REASON_REQUIRED" ||
-            error.code === "INVALID_APPEAL_OUTCOME" ||
-            error.code === "EMPTY_BULK_BAN" ||
-            error.code === "BULK_BAN_TOO_LARGE"
-          ? 400
-          : 500;
+        : error.code === "BULK_BAN_TOO_LARGE"
+          ? 413
+          : error.code === "REASON_REQUIRED" ||
+              error.code === "INVALID_APPEAL_OUTCOME" ||
+              error.code === "EMPTY_BULK_BAN"
+            ? 400
+            : 500;
     return NextResponse.json(
       { error: error.message, code: error.code },
       { status }
@@ -43,6 +45,9 @@ function banErrorResponse(error: unknown): NextResponse {
  * `githubUsernames: string[]` and `dryRun: true` to receive a would-affect
  * report without mutating any ban state. Non-dry-run bulk bans are not
  * supported by this endpoint and are rejected with 400.
+ *
+ * Bulk requests exceeding BULK_BAN_MAX_HANDLES (100) are rejected with 413
+ * before any ban state is read or written (issue #933).
  */
 export async function POST(request: NextRequest) {
   const csrf = assertSameOrigin(request);
@@ -83,12 +88,22 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const githubUsernames = Array.isArray(body.githubUsernames)
+        ? body.githubUsernames
+        : [];
+
+      if (githubUsernames.length > BULK_BAN_MAX_HANDLES) {
+        return NextResponse.json(
+          {
+            error: `Bulk ban accepts at most ${BULK_BAN_MAX_HANDLES} handles per request.`,
+            code: "BULK_BAN_TOO_LARGE",
+          },
+          { status: 413 }
+        );
+      }
+
       // Dry run only: no ban state is touched, so no actor/reason is needed.
-      const report = await dryRunBulkBan({
-        githubUsernames: Array.isArray(body.githubUsernames)
-          ? body.githubUsernames
-          : [],
-      });
+      const report = await dryRunBulkBan({ githubUsernames });
 
       return NextResponse.json({
         success: true,

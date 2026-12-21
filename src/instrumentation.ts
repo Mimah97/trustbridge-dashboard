@@ -1,9 +1,9 @@
 /**
- * Next.js instrumentation hook (issue #203).
+ * Next.js instrumentation hook (issue #203, #920).
  *
- * Runs once per server process. Tracing is OFF unless `OTEL_TRACES_ENABLED`
- * (or the `otel_traces` flag) is set, so this is a no-op in the default
- * configuration and in tests.
+ * Runs once per server process. Tracing is OFF unless BOTH `OTEL_TRACES_ENABLED`
+ * and `FEATURE_FLAG_OTEL_TRACES` are enabled (see `isTracingEnabled` in
+ * `@/lib/tracing`), so this is a no-op in the default configuration and in tests.
  *
  * When an OpenTelemetry SDK / `@opentelemetry/api` is present the standard
  * `OTEL_*` collector env vars are honoured by that SDK; this hook only records

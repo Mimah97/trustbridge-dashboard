@@ -6,6 +6,7 @@ import { invalidateContributorListCaches } from "@/lib/cache-tags";
 import { recordAuditLog } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { walletClaimConflictBody } from "@/lib/contributors";
+import { invalidateDashboardStatsCache } from "@/lib/registrations";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,6 +55,7 @@ export async function POST(
     });
 
     await invalidateContributorListCaches();
+    await invalidateDashboardStatsCache();
 
     return NextResponse.json({ success: true, registration: restored });
   } catch (error) {

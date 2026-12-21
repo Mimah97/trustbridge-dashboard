@@ -4,28 +4,45 @@ import "server-only";
  * Environment knobs for treasury exports:
  * - `TREASURY_EXPORT_DEFAULT_PAGE_SIZE`: Default page size if limit is omitted (default: 50).
  * - `TREASURY_EXPORT_MAX_PAGE_SIZE`: Maximum allowable limit per page (default: 500).
+ *
+ * Both must be positive integers within sane ceilings, and the default must not
+ * exceed the max. Invalid values fall back to the documented defaults.
  */
 export const DEFAULT_EXPORT_PAGE_SIZE = 50;
 export const MAX_EXPORT_PAGE_SIZE = 500;
+/** Sane ceiling for either page-size env var. */
+export const EXPORT_PAGE_SIZE_CEILING = 5000;
 
 function parsePositiveInt(val: string | undefined | null, fallback: number): number {
   if (!val) return fallback;
-  const parsed = Number.parseInt(val, 10);
+  const trimmed = val.trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseBoundedPageSize(
+  val: string | undefined | null,
+  fallback: number,
+  ceiling: number
+): number {
+  const parsed = parsePositiveInt(val, fallback);
+  return parsed > ceiling ? fallback : parsed;
+}
+
 export function getConfiguredPageSizes(): { defaultLimit: number; maxLimit: number } {
-  const maxLimit = parsePositiveInt(
+  const maxLimit = parseBoundedPageSize(
     process.env.TREASURY_EXPORT_MAX_PAGE_SIZE,
-    MAX_EXPORT_PAGE_SIZE
+    MAX_EXPORT_PAGE_SIZE,
+    EXPORT_PAGE_SIZE_CEILING
   );
-  const defaultLimit = Math.min(
-    parsePositiveInt(
-      process.env.TREASURY_EXPORT_DEFAULT_PAGE_SIZE,
-      DEFAULT_EXPORT_PAGE_SIZE
-    ),
-    maxLimit
+  const rawDefault = parseBoundedPageSize(
+    process.env.TREASURY_EXPORT_DEFAULT_PAGE_SIZE,
+    DEFAULT_EXPORT_PAGE_SIZE,
+    EXPORT_PAGE_SIZE_CEILING
   );
+  // Enforce default <= max; clamp to the max when misconfigured.
+  const defaultLimit = Math.min(rawDefault, maxLimit);
   return { defaultLimit, maxLimit };
 }
 

@@ -12,6 +12,10 @@ export const dynamic = "force-dynamic";
  * configuration. Records an audit entry when a mismatch is detected so
  * there is a durable trail even if nobody happens to be looking at the
  * dashboard when a misconfiguration ships.
+ *
+ * OpenAPI: documented as `GET /api/settings/network` in
+ * `src/lib/openapi-spec.ts` (maintainer-only, audited side effect on
+ * mismatch).
  */
 export async function GET() {
   const session = await requireMaintainerSession();

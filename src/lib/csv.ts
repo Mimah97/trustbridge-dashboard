@@ -46,3 +46,11 @@ export function downloadJson(filename: string, json: string): void {
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export function buildCsvHeader(headers: string[]): string {
+  return headers.map(escapeCsvCell).join(",");
+}
+
+export function buildCsvRow(row: unknown[]): string {
+  return row.map(escapeCsvCell).join(",");
+}

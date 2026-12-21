@@ -525,3 +525,6 @@ This project is licensed under the [MIT License](LICENSE).
 
 <!-- handsoff-issue-946 -->
 - #946: Add stats-validation.ts validateMetricName, validateLabelName and validateLabelCardinality tests
+
+<!-- handsoff-issue-942 -->
+- #942: Add registry-mode.ts resolveRegistryMode tests for every VALID_REGISTRY_MODES value

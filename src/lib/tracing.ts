@@ -1,10 +1,10 @@
 /**
  * Opt-in tracing for API routes, Prisma and Horizon (issue #203).
  *
- * Default OFF. Enabled by either:
- *   - `OTEL_TRACES_ENABLED` truthy, or
- *   - the `otel_traces` feature flag (env-only resolution, so the Edge runtime
- *     is never dragged in here)
+ * Default OFF. Tracing activates only when BOTH switches are truthy:
+ *   - `OTEL_TRACES_ENABLED` (master switch), and
+ *   - the `otel_traces` feature flag (`FEATURE_FLAG_OTEL_TRACES`, env-only
+ *     resolution so the Edge runtime is never dragged in here).
  *
  * When enabled and `@opentelemetry/api` is installed, spans are emitted through
  * the real OTEL API (bridge to any OTLP collector via the standard SDK env
@@ -24,12 +24,20 @@ import { redactValue } from "@/lib/sentry";
 
 const TRUTHY = new Set(["1", "true", "on", "yes", "enabled"]);
 
+function isTruthy(raw: string | undefined): boolean {
+  const value = raw?.trim().toLowerCase();
+  return value ? TRUTHY.has(value) : false;
+}
+
+/**
+ * Both `OTEL_TRACES_ENABLED` and `FEATURE_FLAG_OTEL_TRACES` must be truthy for
+ * tracing to activate. Either switch alone keeps tracing off.
+ */
 function envEnabled(): boolean {
-  const raw = process.env.OTEL_TRACES_ENABLED?.trim().toLowerCase();
-  if (raw && TRUTHY.has(raw)) return true;
-  // `otel_traces` flag, env-only resolution (no DB, no server-only import).
-  const flag = process.env.FEATURE_FLAG_OTEL_TRACES?.trim().toLowerCase();
-  return flag ? TRUTHY.has(flag) : false;
+  return (
+    isTruthy(process.env.OTEL_TRACES_ENABLED) &&
+    isTruthy(process.env.FEATURE_FLAG_OTEL_TRACES)
+  );
 }
 
 export function isTracingEnabled(): boolean {

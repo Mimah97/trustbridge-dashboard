@@ -9,6 +9,37 @@ import {
 import { extractRequestId, generateRequestId } from "@/lib/request-id";
 
 /**
+ * Baseline security headers applied to every middleware response.
+ *
+ * CSP allows Next.js inline scripts (`'unsafe-inline'`), PostHog and Sentry
+ * ingest endpoints, and `frame-ancestors 'none'` to prevent clickjacking.
+ * Extend the directives below when adding new third-party origins.
+ */
+const BASELINE_SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://*.posthog.com https://*.sentry.io",
+    "connect-src 'self' https://*.posthog.com https://*.sentry.io",
+    "img-src 'self' data: https://*.posthog.com",
+    "style-src 'self' 'unsafe-inline'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; "),
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Content-Type-Options": "nosniff",
+};
+
+function applySecurityHeaders(response: NextResponse): NextResponse {
+  for (const [name, value] of Object.entries(BASELINE_SECURITY_HEADERS)) {
+    response.headers.set(name, value);
+  }
+  return response;
+}
+
+/**
  * RBAC path rules (default deny):
  *
  * /dashboard          -> viewer+
@@ -48,7 +79,7 @@ export default withAuth(
         { status: 503, headers: { "Retry-After": "120" } }
       );
       maintenanceResponse.headers.set("x-request-id", requestId);
-      return maintenanceResponse;
+      return applySecurityHeaders(maintenanceResponse);
     }
 
     // /dashboard requires viewer+
@@ -58,7 +89,7 @@ export default withAuth(
           new URL("/register?error=maintainer", req.url)
         );
         redirectResponse.headers.set("x-request-id", requestId);
-        return redirectResponse;
+        return applySecurityHeaders(redirectResponse);
       }
 
       // /dashboard/settings requires operator+
@@ -71,7 +102,7 @@ export default withAuth(
           new URL("/dashboard?error=insufficient_role", req.url)
         );
         redirectResponse.headers.set("x-request-id", requestId);
-        return redirectResponse;
+        return applySecurityHeaders(redirectResponse);
       }
     }
 
@@ -89,7 +120,7 @@ export default withAuth(
           { status: 403 }
         );
         forbiddenResponse.headers.set("x-request-id", requestId);
-        return forbiddenResponse;
+        return applySecurityHeaders(forbiddenResponse);
       }
     }
 
@@ -100,7 +131,7 @@ export default withAuth(
       request: { headers: requestHeaders },
     });
     response.headers.set("x-request-id", requestId);
-    return response;
+    return applySecurityHeaders(response);
   },
   {
     callbacks: {

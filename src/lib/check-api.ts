@@ -23,6 +23,15 @@ export const SOROBAN_BREAKER_NAME = "soroban";
 export const CHECK_SCHEMA_VERSION = "1.0";
 export const SUPPORTED_CHECK_SCHEMA_MAJOR = 1;
 
+/**
+ * Supported schema majors, shared by the server and the check-api client so
+ * both accept the same payloads. Kept as a list so additional majors can be
+ * added without changing call sites.
+ */
+export const SUPPORTED_CHECK_SCHEMA_MAJORS: readonly number[] = [
+  SUPPORTED_CHECK_SCHEMA_MAJOR,
+];
+
 /** Stable reason codes surfaced when schema negotiation fails. */
 export const CHECK_SCHEMA_REASON_CODES = {
   missing: "check_schema_missing",
@@ -38,26 +47,33 @@ export type CheckSchemaReasonCode =
 export const MAX_CHECK_PAYLOAD_BYTES = 64 * 1024;
 
 /**
- * Parse the major component of a schema version string (e.g. "1.0" -> 1).
- * Returns null when the version is missing or not a well-formed
- * `<major>.<minor>` string so callers can fail closed with a stable reason
- * code instead of silently accepting an unknown payload.
+ * Parse the major component of a schema version (e.g. "1.0" -> 1).
+ *
+ * Accepts a bare major ("1"), a full version ("1.2.3"), an optional leading
+ * "v" ("v1"), and finite numbers (1). Returns null for missing, null, or
+ * malformed input so callers can fail closed with a stable reason code
+ * instead of silently accepting an unknown payload.
  */
 export function parseSchemaMajor(version: unknown): number | null {
+  if (typeof version === "number") {
+    return Number.isInteger(version) && version >= 0 ? version : null;
+  }
   if (typeof version !== "string") return null;
-  const match = /^(\d+)\.(\d+)$/.exec(version.trim());
+  const trimmed = version.trim();
+  if (trimmed.length === 0) return null;
+  const match = /^v?(\d+)(?:\.\d+)*$/i.exec(trimmed);
   if (!match) return null;
   const major = Number.parseInt(match[1], 10);
   return Number.isFinite(major) ? major : null;
 }
 
 /**
- * Whether a schema version string is compatible with this client. Only the
- * supported major is accepted; minor bumps remain backward-compatible.
+ * Whether a schema version is compatible with this client. Only supported
+ * majors are accepted; minor bumps remain backward-compatible.
  */
 export function isSupportedSchemaVersion(version: unknown): boolean {
   const major = parseSchemaMajor(version);
-  return major !== null && major === SUPPORTED_CHECK_SCHEMA_MAJOR;
+  return major !== null && SUPPORTED_CHECK_SCHEMA_MAJORS.includes(major);
 }
 
 /**

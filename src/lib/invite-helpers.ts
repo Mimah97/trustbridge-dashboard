@@ -151,21 +151,87 @@ export async function listInvites(
   };
 }
 
+/**
+ * Stable reason codes returned when an invite code cannot be redeemed.
+ * - `INVITE_NOT_FOUND`: no invite matches the supplied code.
+ * - `INVITE_USED`: the invite has already been consumed.
+ * - `INVITE_EXPIRED`: the invite's `expiresAt` is in the past.
+ * - `INVITE_REVOKED`: the invite was revoked (deleted) before redemption.
+ */
+export type InviteRedemptionErrorCode =
+  | "INVITE_NOT_FOUND"
+  | "INVITE_USED"
+  | "INVITE_EXPIRED"
+  | "INVITE_REVOKED";
+
+export class InviteRedemptionError extends Error {
+  readonly code: InviteRedemptionErrorCode;
+
+  constructor(code: InviteRedemptionErrorCode, message?: string) {
+    super(message ?? code);
+    this.name = "InviteRedemptionError";
+    this.code = code;
+  }
+}
+
+/**
+ * Look up an invite by its raw code and validate that it is still redeemable.
+ * Returns `null` when no invite matches the code. Throws an
+ * `InviteRedemptionError` with a stable reason code when the invite exists but
+ * is already used, expired, or revoked.
+ */
 export async function findInviteByCode(code: string) {
+  if (!code || typeof code !== "string") {
+    return null;
+  }
+
   const codeHash = hashInviteCode(code);
   const invite = await prisma.invite.findUnique({ where: { codeHash } });
 
   if (!invite) return null;
-  if (invite.expiresAt && invite.expiresAt < new Date()) return null;
+  if (invite.used) {
+    throw new InviteRedemptionError(
+      "INVITE_USED",
+      "This invite code has already been used."
+    );
+  }
+  if (invite.expiresAt && invite.expiresAt < new Date()) {
+    throw new InviteRedemptionError(
+      "INVITE_EXPIRED",
+      "This invite code has expired."
+    );
+  }
 
   return invite;
 }
 
+/**
+ * Atomically mark an invite as used. Uses a conditional `updateMany` guarded
+ * by `used = false` so concurrent redemptions cannot both succeed. Throws an
+ * `InviteRedemptionError` when the invite was already consumed or no longer
+ * exists (e.g. revoked mid-flight).
+ */
 export async function markInviteUsed(id: string) {
-  return prisma.invite.update({
-    where: { id },
+  const result = await prisma.invite.updateMany({
+    where: { id, used: false },
     data: { used: true, usedAt: new Date() },
   });
+
+  if (result.count === 0) {
+    const existing = await prisma.invite.findUnique({ where: { id } });
+    if (!existing) {
+      throw new InviteRedemptionError(
+        "INVITE_REVOKED",
+        "This invite code is no longer valid."
+      );
+    }
+    throw new InviteRedemptionError(
+      "INVITE_USED",
+      "This invite code has already been used."
+    );
+  }
+
+  return prisma.invite.findUnique({ where: { id } });
 }
 
 export async function revokeInvites(

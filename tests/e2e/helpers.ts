@@ -5,7 +5,7 @@
  * authenticated maintainer sessions without a real GitHub OAuth flow.
  */
 
-import { type Page, type BrowserContext } from "@playwright/test";
+import { type Page, type BrowserContext, type APIResponse, expect } from "@playwright/test";
 import { encode } from "next-auth/jwt";
 
 import { E2E_NEXTAUTH_SECRET } from "./env";
@@ -151,4 +151,83 @@ export async function interceptApi(
       body: JSON.stringify(body),
     });
   });
+}
+
+/**
+ * Security headers that every page and API response must carry.
+ *
+ * These mirror the baseline set configured in `next.config.mjs` (and the
+ * middleware). Pinning them here means a config refactor that drops a header
+ * fails the e2e suite instead of silently shipping.
+ */
+export interface SecurityHeaderExpectations {
+  /** Require the `Strict-Transport-Security` header (production-like runs only). */
+  requireHsts?: boolean;
+}
+
+/**
+ * Assert that a response carries the baseline security headers.
+ *
+ * Validates:
+ * - `Content-Security-Policy` is present and non-empty.
+ * - `Content-Security-Policy` includes a `frame-ancestors` directive.
+ * - `Referrer-Policy` is present and non-empty.
+ * - `Strict-Transport-Security` is present when `requireHsts` is true
+ *   (production-like runs only; dev servers serve over plain HTTP).
+ *
+ * Throws an actionable error naming the missing header so failures are easy
+ * to diagnose in CI.
+ */
+export function assertSecurityHeaders(
+  headers: Record<string, string>,
+  expectations: SecurityHeaderExpectations = {}
+): void {
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    normalized[key.toLowerCase()] = value;
+  }
+
+  const csp = normalized["content-security-policy"];
+  expect(csp, "missing Content-Security-Policy header").toBeTruthy();
+  expect(
+    csp,
+    "Content-Security-Policy must include a frame-ancestors directive"
+  ).toMatch(/frame-ancestors/i);
+
+  const referrerPolicy = normalized["referrer-policy"];
+  expect(referrerPolicy, "missing Referrer-Policy header").toBeTruthy();
+
+  if (expectations.requireHsts) {
+    const hsts = normalized["strict-transport-security"];
+    expect(hsts, "missing Strict-Transport-Security header").toBeTruthy();
+  }
+}
+
+/**
+ * Assert that a Playwright `APIResponse` carries the baseline security
+ * headers. Convenience wrapper around `assertSecurityHeaders`.
+ */
+export function assertResponseSecurityHeaders(
+  response: APIResponse,
+  expectations: SecurityHeaderExpectations = {}
+): void {
+  assertSecurityHeaders(response.headers(), expectations);
+}
+
+/**
+ * Fetch a URL and assert the response carries the baseline security headers.
+ *
+ * Used by specs to pin headers on pages (`/`, `/register`, `/status`,
+ * `/dashboard`) and public API routes. Returns the response so callers can
+ * make further assertions.
+ */
+export async function expectSecurityHeaders(
+  page: Page,
+  url: string,
+  expectations: SecurityHeaderExpectations = {}
+): Promise<APIResponse> {
+  const response = await page.request.get(url);
+  expect(response.ok(), `expected ${url} to respond successfully`).toBeTruthy();
+  assertResponseSecurityHeaders(response, expectations);
+  return response;
 }

@@ -43,6 +43,9 @@ export default defineConfig({
           GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID ?? "e2e-placeholder",
           GITHUB_CLIENT_SECRET:
             process.env.GITHUB_CLIENT_SECRET ?? "e2e-placeholder",
+          // Production-like runs enforce HSTS; the security-header helper only
+          // asserts Strict-Transport-Security when this flag is set.
+          E2E_PRODUCTION_LIKE: process.env.E2E_PRODUCTION_LIKE ?? "",
         },
       },
 

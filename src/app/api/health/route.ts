@@ -23,6 +23,12 @@ export const dynamic = "force-dynamic";
  * contract. `ok` and `degraded` responses are HTTP 200; `error` and an
  * unhandled probe failure are HTTP 503 so load balancers can remove an
  * unhealthy instance from rotation.
+ *
+ * Caching: shallow responses are `public, max-age=30, stale-while-revalidate=60`;
+ * deep responses are `private, no-store`.
+ * CORS: public, `Access-Control-Allow-Origin: *` via `withPublicCors`.
+ * Privacy: no user-identifying fields are returned; only aggregate check
+ * statuses, timestamps, and (for deep probes) outbox backlog counts/ages.
  */
 export async function GET(request: Request) {
   const deep = new URL(request.url).searchParams.get("deep") === "1";

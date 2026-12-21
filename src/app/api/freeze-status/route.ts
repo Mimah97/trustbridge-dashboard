@@ -51,7 +51,7 @@ export const dynamic = "force-dynamic";
  *   "start":  "2026-09-24T18:00:00.000Z",
  *   "end":    "2026-09-25T06:00:00.000Z",
  *   "timezone": "America/New_York",
- *   "display": "Sep 24, 2026, 2:00 PM – Sep 25, 2026, 2:00 AM EDT"
+ *   "display": { "start": "Sep 24, 2026, 2:00 PM", "end": "Sep 25, 2026, 2:00 AM" }
  * }
  * ```
  *
