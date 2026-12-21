@@ -21,10 +21,10 @@ All errors are instances of `AuditExportError` with a stable `code` and
 
 ## `record*Audit` helper field contracts
 
-The following helpers in `src/lib/audit.ts` are covered by field-contract tests
-(`src/lib/__tests__/audit.record-helpers.test.ts`). Each test asserts the
-written `action`, `actor`, `organizationId`, and `metadata` fields, and that no
-secrets, tokens, or unmasked full addresses are persisted:
+The following helpers in `src/lib/audit.ts` define the field contracts for
+persisted audit records. Each helper asserts the written `action`, `actor`,
+`organizationId`, and `metadata` fields, and must not persist secrets, tokens,
+or unmasked full addresses:
 
 | Helper | Action | Required fields |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ secrets, tokens, or unmasked full addresses are persisted:
 | `recordDlqReplayAudit` | `DLQ_REPLAY` | `actor`, `organizationId`, `metadata.dlqId` |
 | `recordCircuitBreakerForceOpenAudit` | `CIRCUIT_BREAKER_FORCE_OPEN` | `actor`, `organizationId`, `metadata.reason` |
 
-Contract guarantees enforced by the tests:
+Contract guarantees:
 
 - Missing `actor` or `organizationId` fails with a stable error rather than
   writing an unattributable record.

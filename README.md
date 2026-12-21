@@ -528,3 +528,6 @@ This project is licensed under the [MIT License](LICENSE).
 
 <!-- handsoff-issue-942 -->
 - #942: Add registry-mode.ts resolveRegistryMode tests for every VALID_REGISTRY_MODES value
+
+<!-- handsoff-issue-910 -->
+- #910: Add a Grafana dashboard vs Prometheus exposition parity test and fix stale repository links
